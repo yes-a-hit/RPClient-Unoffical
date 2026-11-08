@@ -228,9 +228,9 @@ internal val appModules = module {
     }
 
     single {
+        // 主业务库不放破坏性迁移兜底：缺迁移路径时拒绝打开、保留数据，不能自动清库重建。
         Room.databaseBuilder(get(), AppDatabase::class.java, "primary.sqlite")
             .addMigrations(AppDatabaseMigration5To6, AppDatabaseMigration6To7, AppDatabaseMigration7To8)
-            .fallbackToDestructiveMigrationOnDowngrade(true)
             .build()
     }
 
