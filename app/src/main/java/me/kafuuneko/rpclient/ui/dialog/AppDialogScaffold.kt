@@ -232,19 +232,23 @@ private fun HeroDialogHeader(
 }
 
 @Composable
-private fun AppDialogContent(
+private fun ColumnScope.AppDialogContent(
     scrollable: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scrollState = rememberScrollState()
+    // 正文统一受剩余高度约束，避免键盘展开后先测量的内容挤掉底部操作区。
+    val contentModifier = Modifier
+        .weight(1f, fill = false)
+        .fillMaxWidth()
     val modifier = if (scrollable) {
-        Modifier
-            .fillMaxWidth()
+        // 普通正文交给容器滚动，编辑器则用受约束的内部视口，避免两层滚动打架。
+        contentModifier
             .heightIn(max = 380.dp)
             .draggableScrollIndicator(scrollState)
             .verticalScroll(scrollState)
     } else {
-        Modifier.fillMaxWidth()
+        contentModifier
     }
     Column(modifier = modifier, content = content)
 }

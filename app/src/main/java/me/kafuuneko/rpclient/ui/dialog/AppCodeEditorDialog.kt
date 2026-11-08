@@ -93,8 +93,10 @@ fun AppCodeEditorDialog(
             val horizontalScrollState = rememberScrollState()
             val verticalScrollState = rememberScrollState()
 
+            // 代码视口参与剩余高度分配，键盘展开时为标题、说明和操作按钮留出空间。
             Box(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
                     .height(editorHeight)
                     .clip(RoundedCornerShape(16.dp))
