@@ -2,6 +2,7 @@ package me.kafuuneko.rpclient.libs.character
 
 import com.google.gson.Gson
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import me.kafuuneko.rpclient.libs.defaults.DefaultNames
@@ -17,26 +18,61 @@ import me.kafuuneko.rpclient.libs.room.entity.LorebookEntry
 class LorebookCodec(
     private val mGson: Gson
 ) {
-    /** 解析独立世界书，返回尚未写入数据库的书籍与条目集合。 */
+    /**
+     * 解析独立世界书，返回尚未写入数据库的书籍与条目集合。
+     *
+     * 兼容三种常见形态：
+     * 1. SillyTavern 标准：`{"entries": {"0": {...}, "1": {...}}}`（entries 是对象）
+     * 2. 第三方导出：`{"entries": [{...}, {...}]}`（entries 是数组）
+     * 3. 裸数组：`[{...}, {...}]`，或整张角色卡里的 `character_book` 节点
+     *
+     * 早期版本只认第一种，数组形态会直接抛 `IllegalStateException`，
+     * 导致用户手上大半的第三方世界书都导不进来。
+     */
     fun parseLorebook(json: String): CharacterBookImport {
-        val root = JsonParser.parseString(json).asJsonObject
-        
-        val name = root.optString("name")
+        val parsed = JsonParser.parseString(json)
+
+        // 形态 1/2/3 的根节点归一：数组直接当 entries，对象则看是否包着 character_book
+        val root: JsonObject
+        val rawEntries: JsonElement?
+        if (parsed.isJsonArray) {
+            root = JsonObject()
+            rawEntries = parsed
+        } else {
+            val obj = parsed.takeIf { it.isJsonObject }?.asJsonObject
+                ?: throw IllegalArgumentException("世界书 JSON 必须是一个对象或数组")
+            val book = obj.optJsonObject("character_book")
+            if (book != null && !obj.has("entries")) {
+                root = book
+                rawEntries = book.get("entries")
+            } else {
+                root = obj
+                rawEntries = obj.get("entries")
+            }
+        }
+
         val lorebook = Lorebook(
-            name = name.ifBlank { DefaultNames.IMPORTED_WORLD_BOOK },
+            name = root.optString("name").ifBlank { DefaultNames.IMPORTED_WORLD_BOOK },
             description = root.optString("description"),
             scanDepth = root.optInt("scanDepth", 2),
             tokenBudget = root.optInt("tokenBudget", 0),
             recursiveScanning = root.optBoolean("recursiveScanning", false),
             extensionsJson = mGson.toJson(root.optJsonObject("extensions") ?: JsonObject())
         )
-        
-        val entriesObj = root.optJsonObject("entries")
+
         val entries = mutableListOf<LorebookEntry>()
-        entriesObj?.entrySet()?.forEach { (uid, element) ->
-            if (element.isJsonObject) {
-                entries.add(element.asJsonObject.toLorebookEntry())
+        when {
+            rawEntries == null || rawEntries.isJsonNull -> Unit
+            // 形态 2：数组。按出现顺序编号，顺序即 uid。
+            rawEntries.isJsonArray -> rawEntries.asJsonArray.forEach { element ->
+                if (element.isJsonObject) entries.add(element.asJsonObject.toLorebookEntry())
             }
+            // 形态 1：对象。键是 uid 字符串，顺序不保证有序，因此按数字键排序后再编号。
+            rawEntries.isJsonObject -> rawEntries.asJsonObject.entrySet()
+                .sortedBy { (key, _) -> key.toIntOrNull() ?: Int.MAX_VALUE }
+                .forEach { (_, element) ->
+                    if (element.isJsonObject) entries.add(element.asJsonObject.toLorebookEntry())
+                }
         }
         return CharacterBookImport(lorebook, entries)
     }
@@ -60,19 +96,32 @@ class LorebookCodec(
         return mGson.toJson(book)
     }
 
+    /**
+     * 把单个 ST 世界书条目映射为本地实体。
+     *
+     * 字段名做双写兼容：SillyTavern 用 `key`/`keysecondary`/`disable`/`comment`，
+     * 而 RPClient 自家范本与部分第三方工具用 `keywords`/`secondaryKeywords`/`disabled`/`name`。
+     * 只认前者会让后者导进来的书全部变成空关键词、失去条目名。
+     */
     private fun JsonObject.toLorebookEntry(): LorebookEntry {
         val extensions = optJsonObject("extensions") ?: JsonObject()
         return LorebookEntry(
             lorebookId = 0L,
-            name = optString("comment"),
-            keywords = mGson.toJson(getAsJsonArray("key")?.toStringList().orEmpty()),
-            secondaryKeywords = mGson.toJson(getAsJsonArray("keysecondary")?.toStringList().orEmpty()),
+            name = optString("comment").ifBlank { optString("name") },
+            keywords = mGson.toJson(
+                (getAsJsonArray("key") ?: getAsJsonArray("keywords"))?.toStringList().orEmpty()
+            ),
+            secondaryKeywords = mGson.toJson(
+                (getAsJsonArray("keysecondary") ?: getAsJsonArray("secondaryKeywords"))
+                    ?.toStringList()
+                    .orEmpty()
+            ),
             constant = optBoolean("constant", false),
             order = optInt("order", 100),
             depth = optInt("depth", 4),
             category = "[]",
             content = optString("content"),
-            disabled = optBoolean("disable", false),
+            disabled = optBoolean("disable", optBoolean("disabled", false)),
             position = optInt("position", LorebookEntry.POSITION_AT_DEPTH),
             role = optInt("role", LorebookEntry.ROLE_SYSTEM),
             probability = optInt("probability", 100),
@@ -93,7 +142,7 @@ class LorebookCodec(
             sticky = optNullableInt("sticky"),
             cooldown = optNullableInt("cooldown"),
             delay = optNullableInt("delay"),
-            outletName = extensions.optString("outlet_name"),
+            outletName = extensions.optString("outlet_name").ifBlank { optString("outletName") },
             triggers = mGson.toJson(
                 (getAsJsonArray("triggers") ?: extensions.getAsJsonArray("triggers"))
                     ?.toStringList()

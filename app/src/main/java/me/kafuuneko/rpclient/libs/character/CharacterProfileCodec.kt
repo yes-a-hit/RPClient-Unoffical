@@ -132,9 +132,31 @@ enum class RelationshipStatus(val persistedValue: String) {
     Complicated("complicated");
 
     companion object {
-        /** 按持久化值反查状态，未知值回退为未设定，保证旧卡或手改 JSON 不会导致崩溃。 */
+        /**
+         * 按持久化值反查状态，未知值回退为未设定，保证旧卡或手改 JSON 不会导致崩溃。
+         *
+         * 比较时忽略大小写与首尾空白：手写 JSON 常写成 `Single` 或 ` MARRIED `，
+         * 严格相等会把它们全判成未设定，等于把作者填的状态吃掉。
+         */
         fun fromPersistedValue(value: String?): RelationshipStatus {
-            return entries.firstOrNull { it.persistedValue == value } ?: Unspecified
+            val normalized = value?.trim()?.lowercase().orEmpty()
+            if (normalized.isEmpty()) return Unspecified
+            ALIASES[normalized]?.let { return it }
+            return entries.firstOrNull { it.persistedValue == normalized } ?: Unspecified
+        }
+
+        /** 手写或翻译过的常见取值，全部归一到枚举；中文按简体常用写法收录。 */
+        private val ALIASES: Map<String, RelationshipStatus> = buildMap {
+            fun aliases(status: RelationshipStatus, vararg keys: String) {
+                keys.forEach { put(it, status) }
+            }
+            aliases(Single, "单身", "未婚", "未婚单身")
+            aliases(Dating, "恋爱中", "交往中", "有伴侣", "恋爱")
+            aliases(Married, "已婚", "结婚", "婚姻中")
+            aliases(Divorced, "离异", "离婚")
+            aliases(Widowed, "丧偶", "亡偶", "寡居")
+            aliases(Complicated, "复杂", "关系复杂", "说不清")
+            aliases(Unspecified, "未设定", "未知", "无", "none", "null", "unknown")
         }
     }
 }
@@ -154,6 +176,11 @@ class CharacterProfileCodec(
     /**
      * 从角色卡 extensions JSON 中读取扩展档案。
      *
+     * 键名做双写兼容：本编解码器落盘用 snake_case（`relationship_status`），
+     * 而按字段名直译生成的第三方卡（以及早期范本）常用 camelCase（`relationshipStatus`）。
+     * 只认前者会让这类卡在「扩展档案」里显示成一片空白，
+     * 用户会以为导入把性经历、喜好厌恶整段吃掉了。
+     *
      * @param extensionsJson 角色卡 `data.extensions` 的原始 JSON 文本
      * @return 解析出的档案；字段缺失或 JSON 损坏时返回空档案
      */
@@ -169,16 +196,23 @@ class CharacterProfileCodec(
             occupation = profile.optText("occupation"),
             orientation = profile.optText("orientation"),
             relationshipStatus = RelationshipStatus.fromPersistedValue(
-                profile.optText("relationship_status").takeIf { it.isNotBlank() }
+                profile.optText("relationship_status", "relationshipStatus")
+                    .takeIf { it.isNotBlank() }
             ),
-            hasRomanticHistory = profile.optNullableBoolean("has_romantic_history"),
-            romanticHistory = profile.optText("romantic_history"),
-            hasSexualHistory = profile.optNullableBoolean("has_sexual_history"),
-            sexualHistory = profile.optText("sexual_history"),
+            hasRomanticHistory = profile.optNullableBoolean(
+                "has_romantic_history",
+                "hasRomanticHistory"
+            ),
+            romanticHistory = profile.optText("romantic_history", "romanticHistory"),
+            hasSexualHistory = profile.optNullableBoolean(
+                "has_sexual_history",
+                "hasSexualHistory"
+            ),
+            sexualHistory = profile.optText("sexual_history", "sexualHistory"),
             boundaries = profile.optText("boundaries"),
             likes = profile.optText("likes"),
             dislikes = profile.optText("dislikes"),
-            extraNotes = profile.optText("extra_notes")
+            extraNotes = profile.optText("extra_notes", "extraNotes")
         )
     }
 
@@ -259,16 +293,24 @@ class CharacterProfileCodec(
         return lines.joinToString("\n")
     }
 
-    private fun JsonObject.optText(name: String): String {
-        return runCatching {
-            get(name)?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-        }.getOrDefault("")
+    /** 按候选键名依次取值，命中第一个非空文本即返回；全部缺失时返回空串。 */
+    private fun JsonObject.optText(vararg names: String): String {
+        names.forEach { name ->
+            val text = runCatching {
+                get(name)?.takeIf { !it.isJsonNull }?.asString
+            }.getOrNull()
+            if (!text.isNullOrBlank()) return text
+        }
+        return ""
     }
 
-    private fun JsonObject.optNullableBoolean(name: String): Boolean? {
-        return runCatching {
-            get(name)?.takeIf { !it.isJsonNull }?.asBoolean
-        }.getOrNull()
+    /** 按候选键名依次取三态布尔；显式 false 也算命中，因此不能用「非空」判断。 */
+    private fun JsonObject.optNullableBoolean(vararg names: String): Boolean? {
+        names.forEach { name ->
+            val element = get(name)?.takeIf { !it.isJsonNull } ?: return@forEach
+            return runCatching { element.asBoolean }.getOrNull()
+        }
+        return null
     }
 
     companion object {

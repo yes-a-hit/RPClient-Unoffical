@@ -131,4 +131,61 @@ class LorebookCodecTest {
         assertTrue(extensions.get("match_creator_notes").asBoolean)
         assertEquals("kept", extensions.get("custom_extension").asString)
     }
+
+    @Test
+    fun entriesAsArrayAreAccepted() {
+        // 很多工具导出的是 entries 数组而不是 uid 键的 map，旧实现直接抛异常
+        val imported = codec.parseLorebook(
+            """
+            {
+              "name": "Array form",
+              "entries": [
+                {"key": ["alpha"], "comment": "第一条", "content": "A"},
+                {"key": ["beta"], "comment": "第二条", "content": "B"}
+              ]
+            }
+            """.trimIndent()
+        )
+
+        assertEquals(2, imported.entries.size)
+        assertEquals("第一条", imported.entries.first().name)
+        assertEquals("第二条", imported.entries.last().name)
+    }
+
+    @Test
+    fun bareArrayRootIsTreatedAsEntries() {
+        val imported = codec.parseLorebook(
+            """[{"key": ["x"], "comment": "只有条目", "content": "C"}]"""
+        )
+
+        assertEquals(1, imported.entries.size)
+        assertEquals("只有条目", imported.entries.single().name)
+    }
+
+    @Test
+    fun camelCaseAliasesAreReadAsSillyTavernNames() {
+        // 兼容 keywords / secondaryKeywords / disabled / outletName 这套写法
+        val imported = codec.parseLorebook(
+            """
+            {
+              "name": "Alias form",
+              "entries": {
+                "0": {
+                  "keywords": ["听潮", "公寓"],
+                  "secondaryKeywords": ["房东"],
+                  "disabled": true,
+                  "outletName": "走廊",
+                  "content": "内容"
+                }
+              }
+            }
+            """.trimIndent()
+        )
+
+        val entry = imported.entries.single()
+        assertEquals("""["听潮","公寓"]""", entry.keywords)
+        assertEquals("""["房东"]""", entry.secondaryKeywords)
+        assertTrue(entry.disabled)
+        assertEquals("走廊", entry.outletName)
+    }
 }

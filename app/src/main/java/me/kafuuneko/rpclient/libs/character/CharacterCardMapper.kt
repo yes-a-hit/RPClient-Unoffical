@@ -190,8 +190,31 @@ class CharacterCardMapper(
             examplesOfDialogue = optString("mes_example").ifBlank { optString("example_dialogue") },
             postHistoryInstructions = "",
             creator = optString("creator"),
+            extensionsJson = readFlatExtensionsJson(),
             characterLorebookId = characterLorebookId
         )
+    }
+
+    /**
+     * 取出旧版扁平卡里的扩展 JSON。
+     *
+     * V2 卡把扩展放在 `data.extensions`，由 `toCharacter()` 原样序列化；扁平卡没有
+     * `data` 节点，扩展只可能出现在两处：顶层 `extensionsJson` 字符串（本应用导出
+     * 与自家范本都是这个形态），或顶层 `extensions` 对象。以前这里直接落到
+     * `Character.extensionsJson` 的默认值 `"{}"`，于是扩展档案十三栏在导入时整段
+     * 丢掉，界面上表现为「关系状态：未设定」、恋爱史与性经历一片空白。
+     */
+    private fun JsonObject.readFlatExtensionsJson(): String {
+        get("extensionsJson")?.let { node ->
+            if (node.isJsonPrimitive && node.asJsonPrimitive.isString) {
+                val text = node.asString
+                val isObject = runCatching { JsonParser.parseString(text).isJsonObject }
+                    .getOrDefault(false)
+                if (isObject) return text
+            }
+        }
+        optJsonObject("extensions")?.let { return mGson.toJson(it) }
+        return "{}"
     }
 
     /** 将嵌入的 character_book 节点解析为独立的世界书导入模型。 */
