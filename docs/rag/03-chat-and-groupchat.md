@@ -86,7 +86,7 @@ GIF 有三层处理：
 
 场景是「现在待在哪儿」的运行时分组，存在 `GroupChatSession.scenesJson`。模型在 `libs/groupchat/model/GroupChatScene.kt`，纯函数在 `libs/groupchat/GroupChatScenes.kt`，切换语义在 `libs/groupchat/GroupChatSceneTransition.kt`。
 
-场景字段：`id` / `name` / `description` / `characterIds` / `entryPrompt` / `lorebookEntryIds` / `visibility` / `backgroundUuid`。`visibility` 是 `SceneVisibility.Open | Secret`。
+场景字段：`id` / `name` / `description` / `characterIds` / `memberChances` / `entryPrompt` / `lorebookEntryIds` / `visibility` / `backgroundUuid`。`visibility` 是 `SceneVisibility.Open | Secret`。
 
 一个场景影响四件事：
 
@@ -117,6 +117,15 @@ GIF 有三层处理：
 - `plan.secret` 时**不写** `LeftBehind`：写出来等于当众宣布你走了，和「隐蔽」自相矛盾。目的地的人照样知道你到了。
 
 切完立刻让新场景里的一个角色开口（`launchGeneration`），否则界面上就剩一行灰色小字、后面什么都没有——用户会以为功能没生效。
+
+### 出场概率
+
+`memberChances: Map<Long, Int>` 给单个角色配 0–100 的出现概率，缺省 100（勾了就在场）。
+`GroupChatScenes.presentCharacterIds(scene, allMemberIds, random)` 在每次生成前掷一次骰子，
+返回这一轮真正在场的集合（null 表示不限制）。三处必须共用同一份结果：
+提示词 `presentMembers()`、发言人选择、切换旁白 `GroupChatSceneTransition.plan(toPresentIds = …)`；
+否则会出现「旁白说他在场、提示词又说他不在这」的错位。全员都没掷中时保底留一人，
+被选中的发言人会自动并入在场集合。
 
 ### 进出场景的三条路，**没有关键字自动匹配**
 

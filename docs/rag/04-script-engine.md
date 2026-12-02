@@ -29,6 +29,20 @@ ScriptScene
 └─ 各种出边（gotoSceneId、timeoutSceneId…）
 ```
 
+## 导入校验（ScriptPackCodec）
+
+`decode` 成功只说明 JSON 能解析，`validate` 才决定能不能导入：
+
+1. 版本、`id` / `name`、场景非空、场景 ID 唯一；
+2. 起始场景存在，`nextSceneIds` / `unlockedBy` / `startSceneIds` 不悬空；
+3. 同一场景的 `cast` 与 `bannedCast` 不重叠；
+4. **死循环**：只沿 `nextSceneIds` 建图，用 Tarjan 求强连通分量。环上有边指向分量外、
+   环上任一场景 `loopEnabled = true`、或整卷 `mode = Loop`，都算合法循环；
+   只有闭死的分量才拒绝。旧实现只看 `loopEnabled`，把 Loop 模式的循环剧本
+   和带出口的循环关卡都误杀了；
+5. **可达性**：Free 模式跳过；其余从入口 BFS，`timeoutSceneId`、事件跳转、失败出口、
+   `unlockedBy` 都算出边，带 `unlockCondition` 的场景豁免。
+
 ## 变量有四种 kind
 
 `ScriptVariable.kind` 取值：

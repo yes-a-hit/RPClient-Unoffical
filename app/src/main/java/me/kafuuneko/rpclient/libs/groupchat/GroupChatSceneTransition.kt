@@ -44,14 +44,17 @@ object GroupChatSceneTransition {
      * 表示这一场不限定成员，按全员处理。
      *
      * @param allMemberIds 会话里的全部角色 ID，用于展开「不限定成员」的场景
+     * @param toPresentIds 目标场景这一轮的实际在场名单（已按出现概率抽样）；
+     *   传 null 表示不做概率抽样，按场景配置计算
      */
     fun plan(
         from: GroupChatScene?,
         to: GroupChatScene?,
         allMemberIds: List<Long>,
+        toPresentIds: Set<Long>? = null,
     ): Plan {
         val castFrom = castOf(from, allMemberIds)
-        val castTo = castOf(to, allMemberIds)
+        val castTo = toPresentIds ?: castOf(to, allMemberIds)
         // 涉及隐蔽场景的移动都算偷偷：从秘密地点溜回来同样是瞒着其他人的
         val secret = (to ?: from)?.visibility == me.kafuuneko.rpclient.libs.groupchat.model.SceneVisibility.Secret
         return Plan(

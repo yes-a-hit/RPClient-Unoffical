@@ -178,8 +178,10 @@ class ScriptPackCodec(private val mGson: Gson = defaultGson()) {
         // 后继图不允许出现死循环：环上没有 loopEnabled 场景时直接拒绝，
         // 否则玩家会在一组场景里反复空转，永远走不到终点
         findDeadLoop(pack)?.let { loop ->
+            val names = loop.map { id -> pack.scenes.firstOrNull { it.id == id }?.name ?: id }
             return ScriptPackError.BrokenReference to
-                "场景后继构成死循环：${loop.joinToString(" → ")}（如需循环请给环上场景开启 loopEnabled）"
+                "场景后继构成死循环：${names.joinToString(" → ")}" +
+                "（如需循环请给环上场景开启 loopEnabled，或把剧本 mode 设为 Loop）"
         }
         // 可达性：每个场景都必须能从入口走过去。
         // 常见坏剧本是一堆互不相连的场景，运行时除了第一个其余永远进不去。
@@ -239,43 +241,109 @@ class ScriptPackCodec(private val mGson: Gson = defaultGson()) {
     /**
      * 在场景后继图里找一条死循环。
      *
-     * 只有环上存在允许循环的场景时才放过，其余情况视为剧本缺陷。
+     * 死循环的判据不是「有环」而是「环出不去」：
+     * 环上只要有场景能指向环外，玩家达到条件后就能离开，这是正常的循环关卡；
+     * `mode = Loop` 的剧本整卷都是循环叙事，更不该按死循环拒绝。
+     *
+     * 只沿 [ScriptScene.nextSceneIds] 走：timeout/fail/event 是惩罚或旁支，
+     * 它们不承担「推进主线」的职责，把惩罚场景算进来会误伤正常的失败分支。
      *
      * @return 构成环的场景 ID 序列；没有死循环时返回 null
      */
     private fun findDeadLoop(pack: ScriptPack): List<String>? {
         val byId = pack.scenes.associateBy { it.id }
-        val visited = mutableSetOf<String>()
-        val stack = mutableListOf<String>()
+        val edges = pack.scenes.associate { scene ->
+            scene.id to scene.nextSceneIds.distinct().filter { it in byId }
+        }
 
-        fun walk(sceneId: String): List<String>? {
-            if (sceneId in stack) {
-                // 环起点到当前位置即为循环路径
-                return stack.drop(stack.indexOf(sceneId)) + sceneId
-            }
-            if (!visited.add(sceneId)) return null
-            val scene = byId[sceneId] ?: return null
-            stack.add(sceneId)
-            for (next in scene.nextSceneIds) {
-                val loop = walk(next)
-                if (loop != null) {
-                    // 环上只要有一个允许循环的场景，就当作有意的设计
-                    val loopsAllowed = loop.any { byId[it]?.loopEnabled == true }
-                    if (!loopsAllowed) {
-                        stack.removeAt(stack.lastIndex)
-                        return loop.mapNotNull { byId[it]?.name ?: it }
-                    }
-                    return null
+        // Tarjan 求强连通分量：环一定落在某个分量内部，
+        // 这样判定和「栈状态」彻底解耦，不会再出现上一轮的残留污染下一轮。
+        var index = 0
+        val indices = mutableMapOf<String, Int>()
+        val lowLinks = mutableMapOf<String, Int>()
+        val onStack = mutableSetOf<String>()
+        val stack = ArrayDeque<String>()
+        val components = mutableListOf<List<String>>()
+
+        fun strongConnect(node: String) {
+            indices[node] = index
+            lowLinks[node] = index
+            index++
+            stack.addLast(node)
+            onStack.add(node)
+            edges[node].orEmpty().forEach { next ->
+                if (next !in indices) {
+                    strongConnect(next)
+                    lowLinks[node] = minOf(lowLinks.getValue(node), lowLinks.getValue(next))
+                } else if (next in onStack) {
+                    lowLinks[node] = minOf(lowLinks.getValue(node), indices.getValue(next))
                 }
             }
-            stack.removeAt(stack.lastIndex)
-            return null
+            if (lowLinks[node] == indices[node]) {
+                val component = mutableListOf<String>()
+                while (true) {
+                    val member = stack.removeLast()
+                    onStack.remove(member)
+                    component.add(member)
+                    if (member == node) break
+                }
+                components.add(component)
+            }
         }
 
         pack.scenes.forEach { scene ->
-            walk(scene.id)?.let { return it }
+            if (scene.id !in indices) strongConnect(scene.id)
+        }
+
+        // 循环模式的剧本以「回到同一组场景」为常态，不再逐环挑刺
+        if (pack.mode == ScriptMode.Loop) return null
+
+        components.forEach { component ->
+            val members = component.toSet()
+            val isCycle = component.size > 1 ||
+                component.first() in edges[component.first()].orEmpty()
+            if (!isCycle) return@forEach
+            // 作者显式声明了这一圈可以循环
+            if (component.any { byId[it]?.loopEnabled == true }) return@forEach
+            // 有一条边指向分量外：环能走出去，不是死循环
+            val hasExit = component.any { id ->
+                edges[id].orEmpty().any { it !in members }
+            }
+            if (hasExit) return@forEach
+            return loopPath(component.first(), edges, members)
         }
         return null
+    }
+
+    /**
+     * 在强连通分量内部找一条回到起点的实际路径，让报错能直接指到环上。
+     *
+     * 找不到时退回分量成员列表——至少把涉及场景都列出来，作者自己能对。
+     */
+    private fun loopPath(
+        start: String,
+        edges: Map<String, List<String>>,
+        members: Set<String>
+    ): List<String> {
+        val path = mutableListOf(start)
+        val seen = mutableSetOf(start)
+
+        fun dfs(node: String): Boolean {
+            edges[node].orEmpty().forEach { next ->
+                if (next !in members) return@forEach
+                if (next == start) {
+                    path.add(start)
+                    return true
+                }
+                if (!seen.add(next)) return@forEach
+                path.add(next)
+                if (dfs(next)) return true
+                path.removeAt(path.lastIndex)
+            }
+            return false
+        }
+
+        return if (dfs(start)) path else members.toList()
     }
 
     /**

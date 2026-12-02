@@ -11,6 +11,18 @@
 
 ---
 
+## v1.25
+
+- **剧本导入的死循环判定重写**（`ScriptPackCodec`）：原来只看场景上的 `loopEnabled`，
+  `mode = Loop` 的循环剧本、带出口的循环关卡都会被拒。改为 Tarjan 强连通分量：
+  环上有出边、有 `loopEnabled`、或整卷是 Loop 模式就放行，只有闭死的环才报错；
+  顺带消掉旧递归实现「发现合法环后栈残留、污染后续遍历」的误报。
+- **群聊场景的出场概率**（`GroupChatScene.memberChances`）：每个角色可配 0–100%，
+  每次生成前掷一次骰子决定这一轮在不在场，提示词、发言人选择、切换旁白共用同一份结果；
+  全员都没掷中时保底保留一人。场景编辑器对已勾选成员提供滑杆。
+- **PNG 角色卡不再写畸形 ccv3**（`CharacterCardPngCodec`）：没有 `data` 对象时只写 `chara`；
+  有 `data` 时补 `group_only_greetings` 数组（移植上游 `7f9f403b`）。
+
 ## v1.24
 
 - **新增实验性模块框架**（`libs/experimental/`）：`ExperimentalFeature` 登记 + `ExperimentalFlags` 开关，设置页新增独立一栏（`feature/main/ui/MainExperimentalPanel.kt`）。默认全关；`available = false` 的登记项永远返回 false，即使偏好里被写进该 key。

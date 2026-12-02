@@ -157,7 +157,9 @@ class GroupChatViewModel :
         val sessionId: Long,
         val speakers: List<GroupChatMemberData>,
         val generationMode: GroupChatGenerationMode,
-        val triggerUserMessageId: Long?
+        val triggerUserMessageId: Long?,
+        /** 本批次共用的在场抽样结果；重试沿用同一份，否则角色会在重试前后换人。 */
+        val presentCharacterIds: Set<Long>? = null
     )
 
     private var mReplyRetryContext: ReplyRetryContext? = null
@@ -177,7 +179,13 @@ class GroupChatViewModel :
             refreshState(generationState = GroupChatGenerationState.Failed(mContext.getString(R.string.message_deleted)))
             return
         }
-        launchGeneration(retry.sessionId, retry.speakers, retry.generationMode, retry.triggerUserMessageId)
+        launchGeneration(
+            retry.sessionId,
+            retry.speakers,
+            retry.generationMode,
+            retry.triggerUserMessageId,
+            retry.presentCharacterIds
+        )
     }
 
     /** 丢弃旧恢复目标，同时撤下仍显示在失败状态中的重试入口。 */
@@ -703,22 +711,6 @@ class GroupChatViewModel :
      * @param intent 包含目标角色 ID 的意图
      */
     /**
-     * 按当前场景裁出在场成员。
-     *
-     * 场景没限定成员时原样返回，没配过场景的群聊行为完全不变。
-     */
-    private fun sceneMembersOf(
-        session: GroupChatSession,
-        members: List<GroupChatMemberData>
-    ): List<GroupChatMemberData> {
-        val scenes = GroupChatScenes.decode(session.scenesJson)
-        val allowed = GroupChatScenes.allowedCharacterIds(
-            GroupChatScenes.active(scenes, session.activeSceneId)
-        ) ?: return members
-        return members.filter { it.character.id in allowed }
-    }
-
-    /**
      * 执行一条场景指令。
      *
      * 除了改 activeSceneId，还会补一条系统旁白说明「谁走了、谁到了」。
@@ -775,10 +767,13 @@ class GroupChatViewModel :
             return
         }
 
+        // 目标场景这一轮谁真在，先掷一次骰：旁白、提示词、发言人必须是同一份名单
+        val targetPresentIds = GroupChatScenes.presentCharacterIds(target, allIds)
         val plan = GroupChatSceneTransition.plan(
             from = previous,
             to = target,
             allMemberIds = allIds,
+            toPresentIds = targetPresentIds,
         )
         val narration = GroupChatSceneTransition.narration(plan, nameOf)
             .map { narrationText(it) }
@@ -803,15 +798,20 @@ class GroupChatViewModel :
         // 新场景里得有人应一声：走进空房间也是一件事，该让在场的人表示一下
         val presentIds = (plan.companions + plan.alreadyThere).toSet()
         val speakers = if (presentIds.isEmpty()) {
+            val allowed = GroupChatScenes.allowedCharacterIds(target)
             data.members.filter { member ->
-                val allowed = GroupChatScenes.allowedCharacterIds(target)
-                allowed == null || member.character.id in allowed
+                val inScene = targetPresentIds?.let { member.character.id in it } ?: true
+                inScene && (allowed == null || member.character.id in allowed)
             }.take(1)
         } else {
             data.members.filter { it.character.id in presentIds }.take(1)
         }
         if (speakers.isNotEmpty() && ensureProviderConfigured()) {
-            launchGeneration(sessionId = sessionId, speakers = speakers)
+            launchGeneration(
+                sessionId = sessionId,
+                speakers = speakers,
+                presentCharacterIds = targetPresentIds
+            )
         }
     }
 
@@ -1312,10 +1312,21 @@ class GroupChatViewModel :
                     includeSpeakerPool = rawInput.isBlank() && images.isEmpty()
                 )
             } ?: return
+            // 本轮在场名单只掷一次：提示词、发言人选择共用同一份结果。
+            // 每轮独立抽样，角色才会像在「活动」而不是永远钉在原地。
+            val presentCharacterIds = GroupChatScenes.presentCharacterIds(
+                GroupChatScenes.active(
+                    GroupChatScenes.decode(selectionData.session.scenesJson),
+                    selectionData.session.activeSceneId
+                ),
+                selectionData.members.map { it.character.id }
+            )
             val initialData = GroupChatData(
                 session = selectionData.session,
                 // 只有在场的人参与本轮发言与角色卡注入，不在场的连名字都不该进 Prompt
-                members = sceneMembersOf(selectionData.session, selectionData.members),
+                members = presentCharacterIds?.let { ids ->
+                    selectionData.members.filter { it.character.id in ids }
+                } ?: selectionData.members,
                 messages = emptyList(),
                 summary = null
             )
@@ -1392,7 +1403,12 @@ class GroupChatViewModel :
                     total = speakers.size
                 )
             )
-            launchGeneration(sessionId, speakers, triggerUserMessageId = triggerUserMessageId)
+            launchGeneration(
+                sessionId,
+                speakers,
+                triggerUserMessageId = triggerUserMessageId,
+                presentCharacterIds = presentCharacterIds
+            )
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
             val failure = error.toGenerationFailurePresentation(mContext, R.string.image_error_invalid)
@@ -2255,6 +2271,7 @@ class GroupChatViewModel :
                 name = target?.name
                     ?: if (isDefaultScene) mContext.getString(R.string.group_chat_scene_all) else "",
                 memberIds = target?.characterIds?.toSet().orEmpty(),
+                memberChances = target?.memberChances.orEmpty(),
                 description = target?.description.orEmpty(),
                 lorebookEntryIds = target?.lorebookEntryIds?.toSet().orEmpty(),
                 visibility = target?.visibility
@@ -2282,7 +2299,22 @@ class GroupChatViewModel :
         updateSceneEditor { editor ->
             val next = editor.memberIds.toMutableSet()
             if (!next.add(intent.characterId)) next.remove(intent.characterId)
-            editor.copy(memberIds = next)
+            // 取消勾选时顺手清掉概率：留着只会让下次重新勾选时莫名其妙带着旧值
+            editor.copy(
+                memberIds = next,
+                memberChances = editor.memberChances.filterKeys { it in next }
+            )
+        }
+    }
+
+    @UiIntentObserver(GroupChatUiIntent.ChangeSceneEditorMemberChance::class)
+    private fun onChangeSceneEditorMemberChance(
+        intent: GroupChatUiIntent.ChangeSceneEditorMemberChance
+    ) {
+        updateSceneEditor { editor ->
+            editor.copy(
+                memberChances = editor.memberChances + (intent.characterId to intent.chance.coerceIn(0, 100))
+            )
         }
     }
 
@@ -2393,6 +2425,10 @@ class GroupChatViewModel :
             name = name,
             description = editor.description.trim(),
             characterIds = editor.memberIds.toList(),
+            // 只存真正调过的人：100% 是默认值，写进 JSON 只会让配置看起来更乱
+            memberChances = editor.memberChances
+                .filterKeys { it in editor.memberIds }
+                .filterValues { it in 0..99 },
             lorebookEntryIds = editor.lorebookEntryIds.toList(),
             visibility = editor.visibility,
             backgroundUuid = editor.backgroundUuid,
@@ -2455,7 +2491,9 @@ class GroupChatViewModel :
         sessionId: Long,
         speakers: List<GroupChatMemberData>,
         generationMode: GroupChatGenerationMode = GroupChatGenerationMode.Normal,
-        triggerUserMessageId: Long? = null
+        triggerUserMessageId: Long? = null,
+        /** 本轮在场抽样结果；同一批次内所有角色共用，避免提示词与选人各抽一次。 */
+        presentCharacterIds: Set<Long>? = null
     ) {
         clearReplyRetry()
         mGenerationJob = viewModelScope.launch {
@@ -2463,14 +2501,35 @@ class GroupChatViewModel :
                 var pendingSpeakers = speakers
                 var nextGenerationMode = generationMode
                 var batchTriggerMessageId = triggerUserMessageId
+                // 调用方没给抽样结果时在这里补一次：手动点某个角色、
+                // 失败重试这些入口不该各自漏掉概率过滤
+                var batchPresentIds = presentCharacterIds ?: withContext(Dispatchers.IO) {
+                    val data = mGroupChatRepository.getGroupChatData(sessionId)
+                    if (data == null) {
+                        null
+                    } else {
+                        GroupChatScenes.presentCharacterIds(
+                            GroupChatScenes.active(
+                                GroupChatScenes.decode(data.session.scenesJson),
+                                data.session.activeSceneId
+                            ),
+                            data.members.map { it.character.id }
+                        )
+                    }
+                }
                 // 循环处理待发言角色列表（支持单批次及 AutoMode 自动追加的多轮批次）
                 while (pendingSpeakers.isNotEmpty()) {
+                    // 被选中的发言人一定在场：否则提示词会写「他不在这一场」却让他说话
+                    if (batchPresentIds != null) {
+                        batchPresentIds = batchPresentIds!! + pendingSpeakers.map { it.character.id }
+                    }
                     generateReplyBatch(
                         ReplyRetryContext(
                             sessionId = sessionId,
                             speakers = pendingSpeakers,
                             generationMode = nextGenerationMode,
-                            triggerUserMessageId = batchTriggerMessageId
+                            triggerUserMessageId = batchTriggerMessageId,
+                            presentCharacterIds = batchPresentIds
                         )
                     )
                     // 用户触发批次已完成，AutoMode 下一轮恢复普通历史窗口和生成模式。
@@ -2488,15 +2547,29 @@ class GroupChatViewModel :
                         GroupChatSession.ActivationStrategy.Manual
                     ) {
                         delay(AUTO_MODE_DELAY_MS.milliseconds)
+                        // 每一轮重新掷骰：角色是按「这一刻在不在场」说话的，
+                        // 不能整场沿用开场的名单
+                        val scene = GroupChatScenes.active(
+                            GroupChatScenes.decode(nextData.session.scenesJson),
+                            nextData.session.activeSceneId
+                        )
+                        batchPresentIds = GroupChatScenes.presentCharacterIds(
+                            scene,
+                            nextData.members.map { it.character.id }
+                        )
+                        val sceneMembers = batchPresentIds?.let { ids ->
+                            nextData.members.filter { it.character.id in ids }
+                        } ?: nextData.members
                         mSpeakerSelector.select(
                             session = nextData.session,
-                            members = nextData.members,
+                            members = sceneMembers,
                             history = nextData.toSpeakerHistory(),
                             activationText = nextData.latestNonSystemContent,
                             isUserInput = false,
                             manualCharacterId = null
                         )
                     } else {
+                        batchPresentIds = null
                         emptyList()
                     }
                 }
@@ -2540,7 +2613,8 @@ class GroupChatViewModel :
                 current = index + 1,
                 total = batch.speakers.size,
                 generationMode = mode,
-                triggerUserMessageId = batch.triggerUserMessageId
+                triggerUserMessageId = batch.triggerUserMessageId,
+                presentCharacterIds = batch.presentCharacterIds
             )
             mode = GroupChatGenerationMode.Normal
             mReplyRetryContext = batch.speakers.drop(index + 1).takeIf { it.isNotEmpty() }?.let {
@@ -2593,7 +2667,9 @@ class GroupChatViewModel :
         current: Int,
         total: Int,
         generationMode: GroupChatGenerationMode = GroupChatGenerationMode.Normal,
-        triggerUserMessageId: Long? = null
+        triggerUserMessageId: Long? = null,
+        /** 本批次共用的在场抽样结果；null 表示按场景名单的旧口径。 */
+        presentCharacterIds: Set<Long>? = null
     ) {
         // 加载群聊快照、模型提供商与世界书上下文
         val promptData = withContext(Dispatchers.IO) {
@@ -2629,6 +2705,7 @@ class GroupChatViewModel :
                     messageImages = imageReferences.references,
                     unavailableImages = imageReferences.unavailable,
                     protectedUserMessageId = triggerUserMessageId,
+                    presentCharacterIds = presentCharacterIds,
                     totalMessageCount = promptData.totalMessageCount,
                     summary = data.summary?.content.orEmpty(),
                     candidateLorebookEntries = lorebookContext.entries,
@@ -3166,6 +3243,8 @@ class GroupChatViewModel :
                 ),
                 muted = it.relation.muted,
                 inScene = allowedIds == null || it.character.id in allowedIds,
+                appearanceChance = activeSceneForList?.memberChances
+                    ?.get(it.character.id)?.coerceIn(0, 100) ?: 100,
                 avatarImage = avatarByCharacterId[it.character.id]
             )
         }

@@ -528,4 +528,67 @@ class ScriptPackCodecTest {
         assertEquals(ScriptVariableKind.Number, variable.kind)
     }
 
+    @Test
+    fun `allows loop mode cycle without per scene opt in`() {
+        // Loop 模式本身就是「同一组场景反复走」：三日循环不该要求作者
+        // 再给每个场景补 loopEnabled，否则写出来的第一版一定导不进来。
+        val json = """
+            {
+              "id": "loop-mode", "name": "循环模式", "mode": "Loop",
+              "startSceneId": "night",
+              "scenes": [
+                {"id": "night", "name": "夜", "nextSceneIds": ["dawn"]},
+                {"id": "dawn", "name": "晨", "nextSceneIds": ["night"],
+                 "completionCondition": {"type": "Keyword", "pattern": "结束"}}
+              ]
+            }
+        """.trimIndent()
+
+        val result = codec.decode(json)
+
+        assertTrue("Loop 模式的环应被放行：$result", result is ScriptPackParseResult.Success)
+    }
+
+    @Test
+    fun `allows cycle that has an exit`() {
+        // 环上能走出去就不是死循环：满足条件后玩家可以离开这一圈。
+        val json = """
+            {
+              "id": "loop-exit", "name": "有出口", "mode": "Mainline",
+              "startSceneId": "a",
+              "scenes": [
+                {"id": "a", "name": "甲", "nextSceneIds": ["b"]},
+                {"id": "b", "name": "乙", "nextSceneIds": ["a", "final"]},
+                {"id": "final", "name": "终章"}
+              ]
+            }
+        """.trimIndent()
+
+        val result = codec.decode(json)
+
+        assertTrue(
+            "有出口的环不该判死循环：$result",
+            result is ScriptPackParseResult.Success
+        )
+    }
+
+    @Test
+    fun `loop detection does not leak between roots`() {
+        // 一个合法的循环被放过之后，后面从别的根走到同一批场景不能被误判：
+        // 旧实现发现环时直接 return，把栈留在原地，后续遍历会把残留节点当回边。
+        val json = """
+            {
+              "id": "loop-roots", "name": "多根", "mode": "Mainline",
+              "startSceneId": "a",
+              "scenes": [
+                {"id": "a", "name": "甲", "loopEnabled": true, "nextSceneIds": ["b"]},
+                {"id": "b", "name": "乙", "nextSceneIds": ["a", "c"]},
+                {"id": "c", "name": "丙", "nextSceneIds": ["b"]}
+              ]
+            }
+        """.trimIndent()
+
+        assertTrue(codec.decode(json) is ScriptPackParseResult.Success)
+    }
+
 }

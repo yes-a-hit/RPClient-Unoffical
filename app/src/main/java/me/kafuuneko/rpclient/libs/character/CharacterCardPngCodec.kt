@@ -48,9 +48,17 @@ object CharacterCardPngCodec {
         val insertIndex = chunks.indexOfLast { it.name == "IEND" }.takeIf { it >= 0 } ?: chunks.size
         chunks.add(insertIndex, textChunk("chara", encodeBase64Text(json)))
         val ccv3Json = runCatching {
-            val v3 = org.json.JSONObject(json)
-                .put("spec", "chara_card_v3")
-                .put("spec_version", "3.0")
+            val v3 = com.google.gson.JsonParser.parseString(json).asJsonObject
+            // 只有 V3 结构（带 data 对象）才声明 ccv3：
+            // 扁平卡硬塞一个 spec 字段会写出畸形块，优先读 ccv3 的工具会整卡失败
+            val data = v3.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
+                ?: return@runCatching null
+            v3.addProperty("spec", "chara_card_v3")
+            v3.addProperty("spec_version", "3.0")
+            // 群聊专用开场白是 V3 的必填数组；缺了会被严格读取方判为无效卡
+            if (data.get("group_only_greetings")?.isJsonArray != true) {
+                data.add("group_only_greetings", com.google.gson.JsonArray())
+            }
             v3.toString()
         }.getOrNull()
         if (ccv3Json != null) {

@@ -82,6 +82,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -120,6 +121,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import me.kafuuneko.rpclient.R
 import me.kafuuneko.rpclient.libs.media.MessageImageAction
 import me.kafuuneko.rpclient.libs.media.MessageImageState
@@ -314,6 +316,51 @@ internal fun SceneEditorDialog(
                             emitIntent(GroupChatUiIntent.ToggleSceneEditorMember(member.id))
                         },
                         label = { Text(member.name) }
+                    )
+                }
+            }
+            // 出场概率：勾了的人默认 100%，拖低之后每次生成前掷一次骰子，
+            // 没掷中的人这一轮不在场——用来表现「他平时不总待在这儿」
+            if (dialogState.memberIds.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.group_chat_scene_member_chance_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                members.filter { it.id in dialogState.memberIds }.forEach { member ->
+                    val chance = dialogState.memberChances[member.id] ?: 100
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = member.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.group_chat_scene_member_chance_value,
+                                chance
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = chance.toFloat(),
+                        onValueChange = { raw ->
+                            // 量化到 5%：拖动时不必每一像素都重建一次页面状态
+                            val quantized = (raw / 5f).roundToInt().coerceIn(0, 20) * 5
+                            emitIntent(
+                                GroupChatUiIntent.ChangeSceneEditorMemberChance(
+                                    member.id,
+                                    quantized
+                                )
+                            )
+                        },
+                        valueRange = 0f..100f,
+                        steps = 19
                     )
                 }
             }

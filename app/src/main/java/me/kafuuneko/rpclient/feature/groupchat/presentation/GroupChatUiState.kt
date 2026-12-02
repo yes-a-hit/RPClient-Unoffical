@@ -205,6 +205,12 @@ sealed class GroupChatDialogState {
         val sceneId: String? = null,
         val name: String = "",
         val memberIds: Set<Long> = emptySet(),
+        /**
+         * 各成员的出现概率（0–100），只对已勾选的成员有意义。
+         *
+         * 缺省值是 100：没调过的人保持「勾了就在场」的旧行为。
+         */
+        val memberChances: Map<Long, Int> = emptyMap(),
         val description: String = "",
         /**
          * 本场只启用这些世界书条目。

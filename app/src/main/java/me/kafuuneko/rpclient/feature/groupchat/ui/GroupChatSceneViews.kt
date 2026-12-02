@@ -488,6 +488,18 @@ internal fun MemberChip(
                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
                         maxLines = 1
                     )
+                } else if (member.appearanceChance < 100) {
+                    // 配了概率的人不是「一直在」，但也不是「不在」：标出概率，
+                    // 让用户知道这一轮他没露面是正常的
+                    Text(
+                        text = stringResource(
+                            R.string.group_chat_scene_member_chance_badge,
+                            member.appearanceChance
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1
+                    )
                 }
             }
             IconButton(

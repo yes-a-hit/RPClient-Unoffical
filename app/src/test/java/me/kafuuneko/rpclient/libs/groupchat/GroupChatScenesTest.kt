@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 /** 群聊场景的解析与筛选口径。 */
 class GroupChatScenesTest {
@@ -207,5 +208,71 @@ class GroupChatScenesTest {
     fun `一个场景都没有时不产生任何动作`() {
         assertTrue(GroupChatScenes.movements(emptyList(), "").isEmpty())
         assertTrue(GroupChatScenes.movements(emptyList(), "a").isEmpty())
+    }
+
+    @Test
+    fun `没配出场概率的场景保持原来的口径`() {
+        // 旧场景一个字节都没改，行为必须跟以前一模一样：
+        // 限定成员的照旧返回名单，不限定的照旧返回 null
+        val restricted = GroupChatScene(id = "s", name = "客厅", characterIds = listOf(1, 2))
+        assertEquals(
+            setOf(1L, 2L),
+            GroupChatScenes.presentCharacterIds(restricted, listOf(1, 2, 3))
+        )
+        val open = GroupChatScene(id = "o", name = "大厅")
+        assertNull(GroupChatScenes.presentCharacterIds(open, listOf(1, 2, 3)))
+    }
+
+    @Test
+    fun `概率为零的成员这一轮不在场`() {
+        val scene = GroupChatScene(
+            id = "s",
+            name = "书房",
+            characterIds = listOf(1, 2),
+            memberChances = mapOf(2L to 0)
+        )
+        assertEquals(
+            setOf(1L),
+            GroupChatScenes.presentCharacterIds(scene, listOf(1, 2), Random(7))
+        )
+    }
+
+    @Test
+    fun `不限定成员时也能单独给某人配概率`() {
+        // 「全员场景里，某人只有三成概率过来」是最常见的用法
+        val scene = GroupChatScene(
+            id = "s",
+            name = "花园",
+            memberChances = mapOf(2L to 0)
+        )
+        assertEquals(
+            setOf(1L, 3L),
+            GroupChatScenes.presentCharacterIds(scene, listOf(1, 2, 3), Random(7))
+        )
+    }
+
+    @Test
+    fun `全员都没掷中时保底留一个人`() {
+        // 空场语义上没错，但用户看到的是「没人说话」，会当成功能坏了
+        val scene = GroupChatScene(
+            id = "s",
+            name = "空屋",
+            characterIds = listOf(1, 2),
+            memberChances = mapOf(1L to 1, 2L to 1)
+        )
+        val present = GroupChatScenes.presentCharacterIds(scene, listOf(1, 2), Random(3))
+        assertTrue(present.orEmpty().isNotEmpty())
+    }
+
+    @Test
+    fun `概率配置能随 JSON 往返`() {
+        val scene = GroupChatScene(
+            id = "s",
+            name = "客厅",
+            characterIds = listOf(1, 2),
+            memberChances = mapOf(1L to 30, 2L to 80)
+        )
+        val decoded = GroupChatScenes.decode(GroupChatScenes.encode(listOf(scene))).single()
+        assertEquals(mapOf(1L to 30, 2L to 80), decoded.memberChances)
     }
 }

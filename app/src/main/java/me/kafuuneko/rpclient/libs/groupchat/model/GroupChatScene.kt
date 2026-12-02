@@ -17,6 +17,14 @@ data class GroupChatScene(
     val description: String = "",
     /** 驻扎在本场的角色 ID；空列表等于所有人。 */
     val characterIds: List<Long> = emptyList(),
+    /**
+     * 本场角色的出现概率，键是角色 ID，值 0–100。
+     *
+     * 不写等于 100%：配了名单就一定在场，这是旧行为。
+     * 写进来之后每次生成前按概率掷一次骰子——没掷中的角色这一轮不在场，
+     * 用来模拟「他平时不总待在这儿，偶尔才过来」。
+     */
+    val memberChances: Map<Long, Int> = emptyMap(),
     /** 进入场景时追加的一条旁白提示，可为空。 */
     val entryPrompt: String = "",
     /**

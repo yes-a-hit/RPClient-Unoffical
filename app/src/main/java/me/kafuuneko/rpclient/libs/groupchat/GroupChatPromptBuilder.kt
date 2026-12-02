@@ -87,6 +87,14 @@ data class GroupChatPromptContext(
     val messageImages: Map<Long, List<LLMImageReference>> = emptyMap(),
     val unavailableImages: Map<Long, List<UnavailablePromptImage>> = emptyMap(),
     val protectedUserMessageId: Long? = null,
+    /**
+     * 本轮实际在场的角色 ID。
+     *
+     * 场景配了出现概率时，由调用方在生成前掷一次骰子传进来：
+     * 提示词与发言人选择必须共用同一份结果，不能各自重抽。
+     * null 表示没有抽样结果，按场景名单的旧规则过滤。
+     */
+    val presentCharacterIds: Set<Long>? = null,
     /** 本轮激活的助手 Skill 列表，由调用方在构建前完成触发词判定。 */
     val activeSkills: List<SkillManifest> = emptyList(),
     /**
@@ -824,6 +832,8 @@ class GroupChatPromptBuilder(
      * 场景没限定成员时原样返回全体，这样没配过场景的群聊行为完全不变。
      */
     private fun GroupChatPromptContext.presentMembers(): List<GroupChatMemberData> {
+        // 抽样结果优先：它已经把「场景名单」和「出现概率」合在一起算过了
+        presentCharacterIds?.let { ids -> return members.filter { it.character.id in ids } }
         val allowed = GroupChatScenes.allowedCharacterIds(activeScene()) ?: return members
         return members.filter { it.character.id in allowed }
     }
@@ -842,7 +852,9 @@ class GroupChatPromptBuilder(
         if (scene.description.isNotBlank()) {
             builder.append('\n').append(scene.description.trim())
         }
-        if (scene.restrictsMembers) {
+        // 配了出场概率的全员场景也要写这一段：角色卡虽然按抽样过滤过了，
+        // 但模型还得知道「谁这一轮不在」，否则会顺手把缺席的人写进反应里
+        if (scene.restrictsMembers || presentCharacterIds != null) {
             val present = presentMembers()
             val presentNames = present.joinToString("、") { it.character.name }
             if (presentNames.isNotBlank()) {

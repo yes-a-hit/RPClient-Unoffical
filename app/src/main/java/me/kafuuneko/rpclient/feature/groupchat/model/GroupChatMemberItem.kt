@@ -19,6 +19,13 @@ data class GroupChatMemberItem(
      * 两者在提示词里该说的话不一样，界面上也不该长得一样。
      */
     val inScene: Boolean = true,
+    /**
+     * 本场出现概率（0–100），默认 100。
+     *
+     * 低于 100 表示这一场他「可能来」：界面标出百分比，
+     * 但 [inScene] 仍按场景名单算，否则用户会以为他根本没被配置进来。
+     */
+    val appearanceChance: Int = 100,
     /** 已解码的角色头像；为空时界面回退为名称首字头像。 */
     val avatarImage: ImageBitmap? = null
 )

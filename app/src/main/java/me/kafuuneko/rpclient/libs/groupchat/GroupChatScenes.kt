@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import me.kafuuneko.rpclient.libs.groupchat.model.GroupChatScene
 import me.kafuuneko.rpclient.libs.groupchat.model.GroupChatSceneCommand
+import kotlin.random.Random
 
 /**
  * 群聊场景的存取与解析。
@@ -95,6 +96,49 @@ object GroupChatScenes {
         if (scene == null) return null
         if (!scene.restrictsMembers) return null
         return scene.characterIds.toSet()
+    }
+
+    /**
+     * 本场这一轮实际在场的角色，按 [GroupChatScene.memberChances] 掷骰。
+     *
+     * 返回 null 表示「不限制，用全部成员」；返回集合表示只留这些。
+     * 每次生成前调用一次，同一次生成里的提示词与发言人选择共用这份结果，
+     * 否则会出现「旁白说他在场、提示词又说他不在这」的错位。
+     *
+     * 全员都没掷中时保底留一个概率最高的人：空场虽然语义正确，
+     * 但用户看到的是「没人说话」，会当成功能坏了。
+     */
+    fun presentCharacterIds(
+        scene: GroupChatScene?,
+        allMemberIds: Collection<Long>,
+        random: Random = Random.Default
+    ): Set<Long>? {
+        val unrestricted = allowedCharacterIds(scene)
+        val candidates = (unrestricted ?: allMemberIds.toSet())
+            .filter { it in allMemberIds }
+            .toSet()
+        // 只关心配置了概率且确实低于 100% 的成员，其余一律视为必到
+        val chances = scene?.memberChances.orEmpty()
+            .filterKeys { it in candidates }
+            .mapValues { (_, value) -> value.coerceIn(0, 100) }
+            .filterValues { it < 100 }
+        if (chances.isEmpty()) return unrestricted
+
+        val present = candidates.filterTo(mutableSetOf()) { id ->
+            val chance = chances[id] ?: 100
+            when {
+                chance >= 100 -> true
+                chance <= 0 -> false
+                else -> random.nextInt(100) < chance
+            }
+        }
+        if (present.isEmpty()) {
+            val fallback = candidates
+                .filter { (chances[it] ?: 100) > 0 }
+                .maxByOrNull { chances[it] ?: 100 }
+            if (fallback != null) present.add(fallback)
+        }
+        return present
     }
 
     /**
